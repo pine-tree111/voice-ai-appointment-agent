@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Portfolio Pre-Push Quality Gate
+# Portfolio Pre-Push Quality Gate v2.2
 # Usage: ./scripts/pre_push_check.sh
 # Install as Git hook: make install-hooks
 set -euo pipefail
@@ -20,7 +20,7 @@ if [ -d ".venv/bin" ]; then
 fi
 
 echo "═══════════════════════════════════════════"
-echo "  Portfolio Pre-Push Quality Gate "
+echo "  Portfolio Pre-Push Quality Gate v2.2"
 echo "═══════════════════════════════════════════"
 
 # ── Auto-Detect Source Directory ──
@@ -63,55 +63,77 @@ pass "pytest (branch coverage ≥ 80%)"
 echo ""
 echo "── Step 5/11: Dependency Audit ──"
 if command -v pip-audit &> /dev/null; then
-    pip-audit || fail "pip-audit found vulnerabilities"
-    pass "pip-audit"
-else
-    fail "pip-audit not installed — required by security policy (install via: uv tool install pip-audit or uv sync --dev)"
-fi
-
-# ── 6. Secret Scanning ──
-echo ""
-echo "── Step 6/11: Secret Scanning ──"
-if command -v gitleaks &> /dev/null; then
-    gitleaks detect --source . --verbose --no-banner || fail "gitleaks detected secrets in repository history"
-    pass "gitleaks"
-else
-    warn "gitleaks not installed — falling back to pattern scan"
-    # Fallback: grep for common secret patterns in tracked files (excluding only pre-push script and lock files)
-    SECRETS_FOUND=$(git grep -lIiE \
-        '(sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9_\-]{20,}|AKIA[0-9A-Z]{16}|github_pat_[a-zA-Z0-9_]{82}|(ghp|gho|ghu|ghs|ghr)_[a-zA-Z0-9]{36}|xox[bpas]-[a-zA-Z0-9-]+|AIza[0-9A-Za-z_\-]{35}|(sk|rk)_live_[0-9a-zA-Z]{24,}|sbp_[a-zA-Z0-9]{40}|-----BEGIN (RSA|EC|DSA|OPENSSH|PGP) PRIVATE KEY-----)' \
-        -- ':!*.lock' ':!scripts/pre_push_check.sh' 2>/dev/null || true)
-    if [ -n "$SECRETS_FOUND" ]; then
-        echo "$SECRETS_FOUND"
-        fail "Potential secrets found in tracked files (install gitleaks for full history scan)"
+    if ! pip-audit; then
+        echo -e "${YELLOW}Hint:${NC} run 'make upgrade-pkg PKG=<name>' (or 'make upgrade-deps'), commit uv.lock, then push."
+        fail "pip-audit found vulnerabilities"
     fi
-    pass "Pattern-based secret scan (install gitleaks for comprehensive scanning)"
+    pass "pip-audit (0 known CVEs)"
+else
+    fail "pip-audit not installed — required by security policy (install via: uv tool install pip-audit or uv sync --all-extras)"
 fi
 
-# ── 7. .env Exclusion Verification ──
+# ── 6. Docker Hardening (CIS 5.13 & .dockerignore) ──
 echo ""
-echo "── Step 7/11: .env Protection ──"
-if git ls-files --error-unmatch .env 2>/dev/null; then
-    fail ".env is tracked by git — add to .gitignore and remove: git rm --cached .env"
+echo "── Step 6/11: Docker Hardening ──"
+if [ -f "Dockerfile" ]; then
+    [ -f ".dockerignore" ] || fail "Dockerfile exists but .dockerignore is missing!"
+    grep -q "^\.git" .dockerignore 2>/dev/null || fail ".dockerignore must exclude .git"
+    grep -q "^\.env" .dockerignore 2>/dev/null || fail ".dockerignore must exclude .env"
+    grep -q "^\.venv" .dockerignore 2>/dev/null || fail ".dockerignore must exclude .venv"
+    pass ".dockerignore present and blocks .git, .env, .venv"
 fi
-if ! grep -q "^\.env$" .gitignore 2>/dev/null; then
-    fail ".env is not in .gitignore"
-fi
-pass ".env excluded from tracking"
 
-# ── 8. Required Files Check ──
+if ls docker-compose*.yml 1> /dev/null 2>&1; then
+    if grep -rnE '^\s*-\s*["\x27]?[0-9]+:[0-9]+' docker-compose*.yml 2>/dev/null; then
+        fail "Bare port publication detected in docker-compose.yml! Use '127.0.0.1:PORT:PORT' (CIS 5.13)."
+    fi
+    pass "Docker compose loopback publication verified (127.0.0.1:PORT:PORT)"
+else
+    pass "No docker-compose.yml found (skipped)"
+fi
+
+# ── 7. Secret Scanning & .env Protection ──
 echo ""
-echo "── Step 8/11: Required Files ──"
-REQUIRED_FILES=("README.md" "LICENSE" ".gitignore")
+echo "── Step 7/11: Secret Scanning & .env Protection ──"
+if [ ! -d ".git" ]; then
+    warn "Not a git repository — skipping git-based secret scanning. Run 'git init' to enable full audit."
+else
+    if git ls-files --error-unmatch .env 2>/dev/null; then
+        fail ".env is tracked by git — add to .gitignore and remove: git rm --cached .env"
+    fi
+    if ! grep -q "^\.env$" .gitignore 2>/dev/null; then
+        fail ".env is not in .gitignore"
+    fi
+    pass ".env excluded from tracking"
+
+    if command -v gitleaks &> /dev/null; then
+        gitleaks detect --source . --verbose --no-banner || fail "gitleaks detected secrets in repository history"
+        pass "gitleaks clean"
+    else
+        warn "gitleaks not installed — falling back to pattern scan"
+        SECRETS_FOUND=$(git grep -lIiE \
+            '(sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9_\-]{20,}|AKIA[0-9A-Z]{16}|github_pat_[a-zA-Z0-9_]{82}|(ghp|gho|ghu|ghs|ghr)_[a-zA-Z0-9]{36}|xox[bpas]-[a-zA-Z0-9-]+|AIza[0-9A-Za-z_\-]{35}|(sk|rk)_live_[0-9a-zA-Z]{24,}|sbp_[a-zA-Z0-9]{40}|-----BEGIN (RSA|EC|DSA|OPENSSH|PGP) PRIVATE KEY-----)' \
+            -- ':!*.lock' ':!scripts/pre_push_check.sh' 2>/dev/null || true)
+        if [ -n "$SECRETS_FOUND" ]; then
+            echo "$SECRETS_FOUND"
+            fail "Potential secrets found in tracked files (install gitleaks for full history scan)"
+        fi
+        pass "Pattern-based secret scan clean"
+    fi
+fi
+
+# ── 8. Mandatory Repository Files ──
+echo ""
+echo "── Step 8/11: Mandatory Files ──"
+REQUIRED_FILES=("README.md" "LICENSE" ".gitignore" "pyproject.toml")
 for f in "${REQUIRED_FILES[@]}"; do
     [ -f "$f" ] || fail "Required file missing: $f"
 done
-# Check README minimum length (proxy for completeness)
 README_CHARS=$(wc -c < README.md)
 if [ "$README_CHARS" -lt 500 ]; then
     warn "README.md is under 500 characters — likely incomplete"
 fi
-pass "All required files present"
+pass "All mandatory repository files present"
 
 # ── 9. Mocking Integrity (AST Verification) ──
 echo ""
@@ -184,6 +206,14 @@ if test_dir.is_dir():
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
+                is_patch = False
+                if isinstance(node.func, ast.Name) and node.func.id in ("patch",):
+                    is_patch = True
+                elif isinstance(node.func, ast.Attribute) and node.func.attr in ("patch", "object", "multiple"):
+                    is_patch = True
+                if not is_patch:
+                    continue
+
                 target_str = None
                 if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                     target_str = node.args[0].value
@@ -218,7 +248,9 @@ fi
 # ── 11. Conventional Commits ──
 echo ""
 echo "── Step 11/11: Conventional Commits ──"
-if git rev-parse --verify HEAD &>/dev/null; then
+if [ ! -d ".git" ]; then
+    warn "Not a git repository — skipping conventional commits check. Run 'git init' to enable commit verification."
+elif git rev-parse --verify HEAD &>/dev/null; then
     RANGE="HEAD~10..HEAD"
     UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
     if [ -n "$UPSTREAM" ]; then

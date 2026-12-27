@@ -1,4 +1,4 @@
-.PHONY: help install-hooks lint format test audit pre-push docker-build docker-up docker-down run
+.PHONY: help install-hooks lint format test audit upgrade-deps upgrade-pkg pre-push docker-build docker-up docker-down run
 
 SRC_DIR ?= app
 
@@ -9,6 +9,8 @@ help:
 	@echo "  make format         Format code with ruff"
 	@echo "  make test           Run test suite with branch coverage"
 	@echo "  make audit          Run pip-audit and secret scans"
+	@echo "  make upgrade-deps   Upgrade all dependencies in uv.lock and verify pre-push gates"
+	@echo "  make upgrade-pkg    Upgrade one package (PKG=<name>) and verify pre-push gates"
 	@echo "  make pre-push       Run full 11-gate pre-push quality gate"
 	@echo "  make docker-build   Build production Docker container"
 	@echo "  make docker-up      Start container stack via docker-compose"
@@ -36,6 +38,17 @@ test:
 
 audit:
 	uv run pip-audit
+
+upgrade-deps:
+	uv lock --upgrade
+	uv sync --dev
+	$(MAKE) pre-push
+
+upgrade-pkg:
+	@if [ -z "$(PKG)" ]; then echo "Usage: make upgrade-pkg PKG=filelock"; exit 1; fi
+	uv lock --upgrade-package $(PKG)
+	uv sync --dev
+	$(MAKE) pre-push
 
 pre-push:
 	./scripts/pre_push_check.sh
